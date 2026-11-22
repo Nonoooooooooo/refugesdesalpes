@@ -26,7 +26,7 @@ const BUILD_DATE = new Date().toISOString().slice(0, 10)
 // Date de la dernière modification des gabarits ci-dessous : à avancer quand le texte des pages générées
 // change. Le sitemap s'en sert (avec les dates de mise à jour Refuges.info) plutôt que de la date de build,
 // pour que <lastmod> ne bouge pas à chaque déploiement sans changement de contenu.
-const TEMPLATE_DATE = '2026-10-31'
+const TEMPLATE_DATE = '2026-11-22'
 const NEAR_TOLERANCE_KM = 25
 const TRANSPORT_MAX_KM = 25
 
@@ -302,8 +302,9 @@ nav.crumbs{font-size:.88rem;color:var(--mut);padding:16px 0 0}nav.crumbs a{color
 h1{font-size:1.9rem;line-height:1.2;margin:.6rem 0 .4rem;color:#fff}
 h2{font-size:1.25rem;margin:2rem 0 .6rem;color:#6ee7b7}
 .lead{color:var(--mut);margin:0 0 1rem}
-.cta{display:inline-block;background:#059669;color:#fff;text-decoration:none;font-weight:600;padding:.7rem 1.1rem;border-radius:999px;margin:.5rem 0}
-.cta:hover{background:#047857;color:#fff}
+.cta{display:inline-block;background:#047857;color:#fff;text-decoration:none;font-weight:600;padding:.7rem 1.1rem;border-radius:999px;margin:.5rem 0}
+.cta:hover{background:#065f46;color:#fff}
+h3{font-size:1.05rem;margin:1.2rem 0 .3rem;color:#fff}h3 a{color:#fff}
 table{width:100%;border-collapse:collapse;font-size:.95rem}th,td{text-align:left;padding:.45rem .5rem;border-bottom:1px solid var(--line)}th{color:var(--mut);font-weight:600}
 dl.facts{display:grid;grid-template-columns:max-content 1fr;gap:.3rem 1.2rem;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:1rem 1.2rem}
 dl.facts dt{color:var(--mut)}dl.facts dd{margin:0}
@@ -434,16 +435,30 @@ function nearby(item, n = 6) {
     .slice(0, n)
 }
 
+/** Fiches refuge les plus proches, hors celles déjà listées : chaque fiche reçoit ainsi des liens internes. */
+function nearbyPages(item, exclude, n = 6) {
+  const skip = new Set(exclude.map(({ o }) => o.id))
+  return pageItems
+    .filter((o) => o.id !== item.id && !skip.has(o.id))
+    .map((o) => ({ o, d: distKm(item, o) }))
+    .sort((a, b) => a.d - b.d)
+    .slice(0, n)
+}
+
 function refugePage(item) {
   const d = item.details
   const massifName = item.massif.name
   const where = item.exact ? `dans le massif ${massifName}` : `près du massif ${massifName}`
   const places = d?.places ?? null
   const label = KIND_LABEL[item.kind]
+  // sans les précisions entre parenthèses (« Auberge de la Fruitière (Fontcouverte, Névache) ») quand le titre déborde
+  const shortName = item.nom.replace(/\s*\([^)]*\)/g, '').trim() || item.nom
   const pageTitle = fitTitle([
     `${item.nom} (${fmt(item.alt)} m), ${massifName} | Refuges des Alpes`,
     `${item.nom} (${fmt(item.alt)} m), ${massifName}`,
+    `${shortName} (${fmt(item.alt)} m), ${massifName}`,
     `${item.nom} (${fmt(item.alt)} m)`,
+    `${shortName} (${fmt(item.alt)} m)`,
   ])
   const transit = nearestStops(item)
   const description = fitDesc(
@@ -477,6 +492,7 @@ function refugePage(item) {
     (e) => e.valeur && !/^non$/i.test(String(e.valeur).trim()) && !/capacit/i.test(e.nom),
   )
   const near = nearby(item)
+  const nearPages = nearbyPages(item, near)
   const fiche = esc(d?.lien || `https://www.refuges.info/point/${item.id}/`)
 
   const facts = [
@@ -542,6 +558,12 @@ ${
       return `<li>${name} (${KIND_LABEL[o.kind].toLowerCase()}, ${altM(o.alt)}) : à ${fmtKm(km)} km à vol d’oiseau</li>`
     })
     .join('')}</ul>
+${
+  nearPages.length
+    ? `<h2>Autres refuges et gîtes dans le secteur</h2>
+<ul class="cols">${nearPages.map(({ o, d: km }) => `<li><a href="${o.url}">${esc(o.nom)}</a> (${altM(o.alt)}, ${fmtKm(km)} km)</li>`).join('')}</ul>`
+    : ''
+}
 
 <p><a href="/massif/${item.massif.slug}">Tous les refuges ${item.exact ? 'du' : 'proches du'} massif ${esc(massifName)}</a> · <a href="${mapLink(item)}">Ouvrir ce refuge sur la carte</a></p>
 
@@ -727,11 +749,28 @@ function hubPage() {
       return `<tr><td><a href="/massif/${m.slug}">${esc(m.name)}</a></td><td>${g}</td><td>${t}</td><td>${c}</td></tr>`
     })
     .join('')
+  // les plus grands refuges gardés de chaque massif (par places), complétés par des gîtes s'il en manque
+  const byPlaces = (a, b) => (b.details?.places ?? 0) - (a.details?.places ?? 0) || byAlt(a, b)
+  const phares = (m) => {
+    const exact = m.members.filter((i) => i.hasPage && i.exact)
+    return [...exact.filter((i) => i.kind === 'garde').sort(byPlaces), ...exact.filter((i) => i.kind === 'gite').sort(byPlaces)].slice(0, 4)
+  }
+  const sections = list
+    .map((m) => {
+      const top = phares(m)
+      if (!top.length) return ''
+      return `<h3><a href="/massif/${m.slug}">${esc(m.name)}</a></h3>
+<p>${top.map((i) => `<a href="${i.url}">${esc(i.nom)}</a> (${altM(i.alt)}${i.details?.places ? `, ${i.details.places} places` : ''})`).join(' · ')}</p>`
+    })
+    .join('\n')
   const desc = `Les ${list.length} massifs des Alpes françaises avec leurs refuges gardés, gîtes d’étape et cabanes non gardées : Mont-Blanc, Vanoise, Écrins, Queyras, Mercantour et plus.`
   const body = `
 <p class="lead">Choisissez un massif pour retrouver ses refuges, gîtes d’étape et cabanes, avec altitudes, accès et ensoleillement.</p>
 <a class="cta" href="/">Ouvrir la carte interactive</a>
 <table><thead><tr><th>Massif</th><th>Refuges gardés</th><th>Gîtes d’étape</th><th>Cabanes</th></tr></thead><tbody>${rows}</tbody></table>
+<h2>Les plus grands refuges de chaque massif</h2>
+<p>Pour chaque massif, les refuges gardés qui offrent le plus de places pour dormir, complétés par des gîtes d’étape. Leurs fiches détaillent l’accès, les équipements, les transports en commun proches et l’ensoleillement.</p>
+${sections}
 <p class="src">Découpage des massifs : bulletin d’estimation du risque d’avalanche (BERA) de Météo-France. Données © les contributeurs de Refuges.info (CC BY-SA 2.0).</p>`
   return layout({
     path: '/massifs',

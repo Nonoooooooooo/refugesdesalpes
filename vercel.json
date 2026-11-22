@@ -32,7 +32,11 @@
       "has": [{ "type": "host", "value": "www.refugesdesalpes.fr" }],
       "destination": "https://refugesdesalpes.fr/$1",
       "permanent": true
-    }
+    },
+    { "source": "/(massif|refuge)/([^/]+)\\.html", "destination": "/$1/$2", "permanent": true },
+    { "source": "/(massif|refuge)/([^/]+)/", "destination": "/$1/$2", "permanent": true },
+    { "source": "/(massifs|faq|a-propos)\\.html", "destination": "/$1", "permanent": true },
+    { "source": "/(massifs|faq|a-propos)/", "destination": "/$1", "permanent": true }
   ],
   "rewrites": [
     { "source": "/massifs", "destination": "/massifs.html" },
