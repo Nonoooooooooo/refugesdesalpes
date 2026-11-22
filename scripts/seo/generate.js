@@ -17,6 +17,7 @@ import { dirname, join } from 'node:path'
 import * as turf from '@turf/turf'
 import { getTimes } from 'suncalc'
 import { MASSIF_INTROS } from './massif-intros.js'
+import { applyCorrection } from '../../src/lib/corrections.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const DIST = join(ROOT, 'dist')
@@ -172,7 +173,8 @@ for (const p of points) {
   if (!kind || typeof p.lat !== 'number' || typeof p.lng !== 'number') continue
   const found = findMassif(p)
   if (!found) continue
-  const d = details[p.id]
+  // corrections transmises par les refuges (src/lib/corrections.js), tant que Refuges.info n'a pas plus récent
+  const d = applyCorrection(p.id, details[p.id], details[p.id]?.modif)
   const alt = p.alt > 0 ? p.alt : null // 0 ou absent = altitude non renseignée dans Refuges.info
   const item = {
     ...p,
@@ -497,7 +499,11 @@ function refugePage(item) {
 
 <h2>Fiche du refuge</h2>
 <dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v.startsWith('<a') || v.includes('<a ') ? v : esc(v)}</dd>`).join('')}</dl>
-<p class="credit">Informations reprises de <a href="${fiche}" rel="noopener" target="_blank">la fiche Refuges.info</a>${d?.modif ? ` (version du ${frDate(d.modif)})` : ''}, © les contributeurs de Refuges.info, licence <a href="https://creativecommons.org/licenses/by-sa/2.0/deed.fr" rel="noopener" target="_blank">CC BY-SA 2.0</a>. La fiche d’origine reste la référence la plus à jour.</p>
+<p class="credit">Informations reprises de <a href="${fiche}" rel="noopener" target="_blank">la fiche Refuges.info</a>${d?.modif ? ` (version du ${frDate(d.modif)})` : ''}, © les contributeurs de Refuges.info, licence <a href="https://creativecommons.org/licenses/by-sa/2.0/deed.fr" rel="noopener" target="_blank">CC BY-SA 2.0</a>${
+  d?.correction
+    ? `, mises à jour avec les informations transmises par ${esc(d.correction.source)} le ${frDate(d.correction.date)}.`
+    : '. La fiche d’origine reste la référence la plus à jour.'
+}</p>
 
 ${desc ? `<h2>Description</h2>${paragraphs(desc.text)}` : ''}
 ${acces ? `<h2>Accès</h2>${paragraphs(acces.text)}` : ''}
@@ -962,7 +968,7 @@ const lastmod = (...dates) => {
   const latest = [TEMPLATE_DATE, ...dates.filter(Boolean).map((d) => String(d).slice(0, 10))].sort().pop()
   return latest > BUILD_DATE ? BUILD_DATE : latest
 }
-const modifOf = (list) => list.map((i) => i.details?.modif)
+const modifOf = (list) => list.flatMap((i) => [i.details?.modif, i.details?.correction?.date])
 const sitemap = [{ loc: '/', lastmod: BUILD_DATE }]
 
 write('massifs.html', hubPage())
@@ -985,7 +991,7 @@ for (const m of alpine) {
 
 for (const item of pageItems) {
   write(`refuge/${item.slug}.html`, refugePage(item))
-  sitemap.push({ loc: item.url, lastmod: lastmod(item.details?.modif) })
+  sitemap.push({ loc: item.url, lastmod: lastmod(...modifOf([item])) })
   nRefuge++
 }
 

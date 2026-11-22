@@ -311,6 +311,18 @@ export default function Sidebar({ point, onClose, onOpenRadar }) {
                 </a>
               )}
 
+              {d.correction && (
+                <p className="text-center text-[11px] leading-snug text-white/60">
+                  Fiche mise à jour avec les informations transmises par {d.correction.source} le{' '}
+                  {new Date(`${d.correction.date}T12:00:00Z`).toLocaleDateString('fr-FR', {
+                    day: 'numeric',
+                    month: 'long',
+                    year: 'numeric',
+                  })}
+                  .
+                </p>
+              )}
+
               <p className="text-center text-[11px] leading-snug text-white/45">
                 Fiche, photos et commentaires : © les contributeurs de Refuges.info,{' '}
                 <a

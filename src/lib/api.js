@@ -1,3 +1,5 @@
+import { applyCorrection } from './corrections'
+
 const BASE = 'https://www.refuges.info'
 const TIMEOUT_MS = 15000
 
@@ -87,7 +89,7 @@ export async function fetchPoint(id, signal) {
       }
     })
 
-  return {
+  const fiche = {
     id: p.id,
     nom: p.nom,
     type: p.type?.valeur,
@@ -117,4 +119,5 @@ export async function fetchPoint(id, signal) {
       }))
       .sort((a, b) => String(b.date).localeCompare(String(a.date))),
   }
+  return applyCorrection(p.id, fiche, p.date?.derniere_modif)
 }
