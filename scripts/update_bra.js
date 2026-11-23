@@ -46,10 +46,12 @@ function getEnvToken() {
   const envPath = path.resolve(__dirname, '../.env')
   if (fs.existsSync(envPath)) {
     const text = fs.readFileSync(envPath, 'utf8')
-    const match = text.match(/VITE_METEOFRANCE_API_KEY=([^\r\n]+)/)
-    if (match) return match[1].trim()
+    for (const name of ['METEOFRANCE_BRA_TOKEN', 'METEOFRANCE_AROME_TOKEN']) {
+      const match = text.match(new RegExp(`^${name}=([^\\r\\n]+)`, 'm'))
+      if (match && match[1].trim()) return match[1].trim()
+    }
   }
-  return process.env.VITE_METEOFRANCE_API_KEY || process.env.METEOFRANCE_TOKEN || ''
+  return process.env.METEOFRANCE_BRA_TOKEN || process.env.METEOFRANCE_AROME_TOKEN || ''
 }
 
 const OUTPUT_DIR = path.resolve(__dirname, '../public/data/bra_cache')

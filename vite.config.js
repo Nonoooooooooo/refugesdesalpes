@@ -5,6 +5,7 @@ import placesHandler from './api/places-photos.js'
 import overpassHandler from './api/overpass.js'
 import feedbackHandler from './api/feedback.js'
 import aromeHandler from './api/arome.js'
+import braHandler from './api/bra.js'
 
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
@@ -12,6 +13,7 @@ export default defineConfig(({ mode }) => {
   process.env.GOOGLE_PLACES_API_KEY = env.GOOGLE_PLACES_API_KEY || process.env.GOOGLE_PLACES_API_KEY
   process.env.DISCORD_WEBHOOK_URL = env.DISCORD_WEBHOOK_URL || process.env.DISCORD_WEBHOOK_URL
   process.env.METEOFRANCE_AROME_TOKEN = env.METEOFRANCE_AROME_TOKEN || env.VITE_METEOFRANCE_API_KEY || process.env.METEOFRANCE_AROME_TOKEN
+  process.env.METEOFRANCE_BRA_TOKEN = env.METEOFRANCE_BRA_TOKEN || process.env.METEOFRANCE_BRA_TOKEN || ''
 
   return {
     plugins: [
@@ -211,6 +213,41 @@ export default defineConfig(({ mode }) => {
               res.end(JSON.stringify({ error: err.message }))
             }
           })
+
+          server.middlewares.use('/api/bra', async (req, res) => {
+            const parsedUrl = new URL(req.url, 'http://localhost')
+            const fakeReq = {
+              method: req.method,
+              headers: req.headers,
+              query: Object.fromEntries(parsedUrl.searchParams),
+              url: req.url,
+            }
+            const fakeRes = {
+              statusCode: 200,
+              setHeader(k, v) {
+                res.setHeader(k, v)
+                return this
+              },
+              status(code) {
+                res.statusCode = code
+                return this
+              },
+              json(data) {
+                res.setHeader('Content-Type', 'application/json')
+                res.end(JSON.stringify(data))
+              },
+              send(data) {
+                res.end(data)
+              },
+            }
+            try {
+              await braHandler(fakeReq, fakeRes)
+            } catch (err) {
+              res.statusCode = 500
+              res.setHeader('Content-Type', 'application/json')
+              res.end(JSON.stringify({ error: err.message }))
+            }
+          })
         },
       },
     ],
@@ -246,12 +283,6 @@ export default defineConfig(({ mode }) => {
           target: 'https://www.refuges.info',
           changeOrigin: true,
           rewrite: (path) => path.replace(/^\/rimg/, ''),
-        },
-        '/api/meteofrance': {
-          target: 'https://public-api.meteofrance.fr/public/DPBRA/v1',
-          changeOrigin: true,
-          rewrite: (path) => path.replace(/^\/api\/meteofrance/, ''),
-          secure: false,
         },
       },
     },

@@ -31,6 +31,7 @@ export default function AvalanchePdfModal({ massif, point, onClose }) {
       if (!massif) return
       setLoading(true)
       setError(null)
+      setPdfBlobUrl(null)
 
       try {
         const { blob, timestamp } = await fetchAvalanchePdfBlob(massif.id, force)
@@ -174,16 +175,26 @@ export default function AvalanchePdfModal({ massif, point, onClose }) {
               </div>
               <div className="max-w-md space-y-1">
                 <h3 className="text-base font-semibold text-white">
-                  Impossible d'afficher le bulletin PDF
+                  Bulletin du massif {massif.label} indisponible
                 </h3>
-                <p className="text-xs text-white/70 leading-relaxed">{error}</p>
+                <p className="whitespace-pre-line text-xs text-white/70 leading-relaxed">{error}</p>
               </div>
-              <button
-                onClick={() => loadPdf(true)}
-                className="glass-btn flex items-center gap-2 rounded-xl bg-white/10 hover:bg-white/20 px-4 py-2 text-xs font-medium text-white transition-all"
-              >
-                <RefreshCw size={14} /> Réessayer
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  onClick={() => loadPdf(true)}
+                  className="glass-btn flex items-center gap-2 rounded-xl bg-white/10 hover:bg-white/20 px-4 py-2 text-xs font-medium text-white transition-all"
+                >
+                  <RefreshCw size={14} /> Réessayer
+                </button>
+                <a
+                  href="https://meteofrance.com/meteo-montagne"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="glass-btn flex items-center gap-2 rounded-xl bg-white/10 hover:bg-white/20 px-4 py-2 text-xs font-medium text-white transition-all"
+                >
+                  Voir sur meteofrance.com <ExternalLink size={14} />
+                </a>
+              </div>
             </div>
           )}
 

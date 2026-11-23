@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react'
+import React, { useEffect, useState, useCallback } from 'react'
 import {
   X,
   ShieldAlert,
@@ -12,15 +12,11 @@ import {
   Info,
   CheckCircle2,
   AlertTriangle,
-  Key,
 } from 'lucide-react'
 import {
   AVALANCHE_RISK,
   fetchAvalancheBulletin,
-  getMeteoFrancePdfUrl,
-  getActiveToken,
-  setActiveToken,
-  isJwtHeaderOnly,
+  getBraUrl,
   register1605Scheduler,
 } from './avalancheService'
 import RosePentesSvg from './RosePentesSvg'
@@ -33,12 +29,6 @@ export default function AvalancheModal({ massif, point, onClose }) {
   const [isCached, setIsCached] = useState(false)
   const [cachedAt, setCachedAt] = useState(null)
   const [activeTab, setActiveTab] = useState('synthese') // 'synthese' | 'neige' | 'meteo'
-  const [showTokenConfig, setShowTokenConfig] = useState(false)
-  const [customTokenInput, setCustomTokenInput] = useState('')
-  const [tokenSaveSuccess, setTokenSaveSuccess] = useState(false)
-
-  const activeToken = useMemo(() => getActiveToken(), [])
-  const headerOnly = useMemo(() => isJwtHeaderOnly(activeToken), [activeToken])
 
   const loadData = useCallback(
     async (force = false) => {
@@ -82,14 +72,6 @@ export default function AvalancheModal({ massif, point, onClose }) {
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [onClose])
-
-  function handleSaveToken(e) {
-    e.preventDefault()
-    setActiveToken(customTokenInput.trim())
-    setTokenSaveSuccess(true)
-    setTimeout(() => setTokenSaveSuccess(false), 3000)
-    loadData(true)
-  }
 
   const riskInfo = bulletin?.risque ? AVALANCHE_RISK[bulletin.risque.max] || AVALANCHE_RISK[2] : AVALANCHE_RISK[2]
   const riskColor = riskInfo.color
@@ -157,9 +139,11 @@ export default function AvalancheModal({ massif, point, onClose }) {
                   <CheckCircle2 size={12} /> Direct API Météo-France
                 </span>
               ) : (
-                <span className="flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-amber-300 border border-amber-500/30">
-                  <Info size={12} /> Référence BERA
-                </span>
+                !loading && (
+                  <span className="flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-amber-300 border border-amber-500/30">
+                    <Info size={12} /> Bulletin indisponible
+                  </span>
+                )
               )}
               {isCached && (
                 <span className="text-white/50 text-[11px]" title={cachedAt ? new Date(cachedAt).toLocaleString('fr-FR') : undefined}>
@@ -176,51 +160,19 @@ export default function AvalancheModal({ massif, point, onClose }) {
                 <AlertTriangle size={16} className="text-amber-400 shrink-0 mt-0.5" />
                 <div className="flex-1">
                   <p className="font-semibold text-amber-300">Information Météo-France</p>
-                  <p className="text-amber-200/80 leading-relaxed mt-0.5">{notice}</p>
+                  <p className="text-amber-200/80 leading-relaxed mt-0.5 whitespace-pre-line">{notice}</p>
+                  {!bulletin && (
+                    <a
+                      href="https://meteofrance.com/meteo-montagne"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-2 inline-flex items-center gap-1 text-amber-300 hover:text-white underline font-medium"
+                    >
+                      Consulter les bulletins sur meteofrance.com <ExternalLink size={12} />
+                    </a>
+                  )}
                 </div>
               </div>
-              {headerOnly && (
-                <button
-                  onClick={() => setShowTokenConfig(!showTokenConfig)}
-                  className="flex items-center gap-1.5 text-amber-300 hover:text-white underline font-medium text-xs ml-6"
-                >
-                  <Key size={13} />
-                  {showTokenConfig ? 'Masquer la configuration du token' : 'Comment configurer mon token complet ?'}
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* SECTION CONFIGURATION DU TOKEN (ACCORDÉON) */}
-          {showTokenConfig && (
-            <div className="rounded-2xl border border-sky-500/30 bg-sky-950/40 p-4 text-xs space-y-3">
-              <div className="flex items-center gap-2 text-sky-300 font-semibold text-sm">
-                <Key size={16} /> Configuration du Token Météo-France
-              </div>
-              <p className="text-white/80 leading-relaxed">
-                Le token collé initialement ne contenait que l’en-tête (<em>JWT Header</em>). Un token JWT complet
-                se compose de 3 parties séparées par des points :{' '}
-                <code className="text-sky-300 bg-white/10 px-1 py-0.5 rounded">header.payload.signature</code>.
-                Copiez l’intégralité de la clé depuis votre compte Météo-France (<a href="https://portail-api.meteofrance.fr/" target="_blank" rel="noreferrer" className="text-sky-300 underline">portail-api.meteofrance.fr</a>).
-              </p>
-              <form onSubmit={handleSaveToken} className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="text"
-                  placeholder="Collez ici votre token JWT complet..."
-                  value={customTokenInput}
-                  onChange={(e) => setCustomTokenInput(e.target.value)}
-                  className="flex-1 rounded-xl bg-black/40 border border-white/20 px-3 py-2 text-xs text-white placeholder-white/40 focus:border-sky-400 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  className="glass-btn rounded-xl bg-sky-600/80 hover:bg-sky-500 text-white px-4 py-2 font-medium transition-all"
-                >
-                  Tester & Enregistrer
-                </button>
-              </form>
-              {tokenSaveSuccess && (
-                <p className="text-emerald-400 font-medium">✓ Token enregistré ! Rechargement en direct...</p>
-              )}
             </div>
           )}
 
@@ -281,6 +233,7 @@ export default function AvalancheModal({ massif, point, onClose }) {
           )}
 
           {/* ONGLETS DE NAVIGATION */}
+          {bulletin && (
           <div className="flex border-b border-white/10 gap-2">
             {[
               { id: 'synthese', label: 'Synthèse & Versants' },
@@ -301,6 +254,7 @@ export default function AvalancheModal({ massif, point, onClose }) {
               </button>
             ))}
           </div>
+          )}
 
           {/* ONGLET 1 : SYNTHÈSE & ROSE DES PENTES */}
           {activeTab === 'synthese' && bulletin && (
@@ -524,13 +478,13 @@ export default function AvalancheModal({ massif, point, onClose }) {
         <footer className="border-t border-white/10 bg-slate-900/90 px-5 py-3.5 backdrop-blur-xl flex flex-wrap items-center justify-between gap-3">
           <div className="text-[11px] text-white/60">
             Source officielle :{' '}
-            <strong className="text-white">Météo-France (DPBRA)</strong> · Validité jusqu'à{' '}
-            {bulletin?.dateValidite ? bulletin.dateValidite.replace('T', ' ') : 'demain soir'}
+            <strong className="text-white">Météo-France (DPBRA)</strong>
+            {bulletin?.dateValidite && <> · Validité jusqu'à {bulletin.dateValidite.replace('T', ' ')}</>}
           </div>
 
           <div className="flex items-center gap-2">
             <a
-              href={getMeteoFrancePdfUrl(massif.id)}
+              href={getBraUrl(massif.id, 'pdf')}
               target="_blank"
               rel="noreferrer"
               className="glass-btn flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/15 px-3 py-1.5 text-xs font-medium text-white transition-all active:scale-95"
@@ -539,7 +493,7 @@ export default function AvalancheModal({ massif, point, onClose }) {
               Bulletin PDF
             </a>
             <a
-              href={`https://meteofrance.com/meteo-montagne/alpes-du-nord/bulletin-avalanche/${massif.slug || ''}`}
+              href="https://meteofrance.com/meteo-montagne"
               target="_blank"
               rel="noreferrer"
               className="glass-btn flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/15 px-3 py-1.5 text-xs font-medium text-white transition-all active:scale-95"

@@ -23,43 +23,59 @@ export const AVALANCHE_SITUATIONS = {
   6: { id: 6, label: 'Pas de situation prédominante', icon: '🏔️', desc: 'Conditions régulières sans danger typique prédominant.' },
 }
 
-// Jeton Météo-France configuré via variable d'environnement
-const envToken = import.meta.env.VITE_METEOFRANCE_API_KEY
-const DEFAULT_TOKEN =
-  envToken && envToken !== 'votre_jeton_meteofrance_ici'
-    ? envToken.trim()
-    : ''
-
-const API_BASE_PROXY = '/api/meteofrance'
-const API_BASE_DIRECT = 'https://public-api.meteofrance.fr/public/DPBRA/v1'
+// Les bulletins passent par la fonction serveur /api/bra (api/bra.js) :
+// la clé Météo-France reste côté serveur et n'apparaît jamais dans le bundle public.
+const BRA_ENDPOINT = '/api/bra'
+const OFFLINE_MESSAGE = 'Impossible de joindre le service des bulletins d’avalanche. Vérifiez votre connexion.'
 
 /**
- * Récupère le token actuellement configuré (priorité au localStorage personnalisé, sinon .env/défaut).
+ * URL du bulletin officiel d'un massif via le proxy du site.
+ * @param {number} massifId
+ * @param {'pdf'|'xml'} format
  */
-export function getActiveToken() {
-  const custom = localStorage.getItem('meteofrance_custom_token')
-  return (custom && custom.trim()) || DEFAULT_TOKEN
+export function getBraUrl(massifId, format = 'pdf') {
+  return `${BRA_ENDPOINT}?massif=${encodeURIComponent(massifId)}&format=${format}`
 }
 
-/**
- * Définit un token personnalisé dans le navigateur.
- */
-export function setActiveToken(token) {
-  if (!token || !token.trim()) {
-    localStorage.removeItem('meteofrance_custom_token')
-  } else {
-    localStorage.setItem('meteofrance_custom_token', token.trim())
+/** Hors saison, Météo-France renvoie un petit XML <message> au lieu du bulletin. */
+function extractMessageXml(xmlString) {
+  if (!xmlString || !/<message[\s>]/i.test(xmlString)) return null
+  try {
+    const doc = new DOMParser().parseFromString(xmlString, 'text/xml')
+    return doc.querySelector('message')?.textContent?.trim() || null
+  } catch {
+    return null
   }
 }
 
-/**
- * Vérifie si un token ressemble à un JWT complet (3 parties séparées par des points)
- * ou s'il s'agit uniquement du header (cas fréquent lors d'un double-clic).
- */
-export function isJwtHeaderOnly(token) {
-  if (!token) return true
-  const parts = token.trim().split('.')
-  return parts.length < 3
+async function readApiError(res) {
+  try {
+    const data = await res.json()
+    return data?.error || null
+  } catch {
+    return null
+  }
+}
+
+/** Décode le XML selon l'encodage annoncé dans sa déclaration (UTF-8 ou ISO-8859-1). */
+function decodeXml(buffer) {
+  const head = new TextDecoder('ascii').decode(buffer.slice(0, 120))
+  const declared = head.match(/encoding=["']([\w-]+)["']/i)?.[1]
+  try {
+    return new TextDecoder(declared || 'utf-8').decode(buffer)
+  } catch {
+    return new TextDecoder('utf-8').decode(buffer)
+  }
+}
+
+async function fetchWithTimeout(url, ms) {
+  const ctrl = new AbortController()
+  const timeoutId = setTimeout(() => ctrl.abort(), ms)
+  try {
+    return await fetch(url, { signal: ctrl.signal })
+  } finally {
+    clearTimeout(timeoutId)
+  }
 }
 
 /**
@@ -297,110 +313,25 @@ export function parseBulletinXml(xmlString) {
 }
 
 /**
- * Génère des données de référence réalistes pour un massif donné.
- * Utilisé en cas de token incomplet (seul le header fourni) ou hors-saison estivale.
- */
-export function getReferenceBulletin(massifId, massifNom) {
-  const now = new Date()
-  const todayIso = now.toISOString().split('T')[0]
-  const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000)
-  const tomorrowIso = tomorrow.toISOString().split('T')[0]
-
-  // Risque type selon l'altitude moyenne du massif
-  const highMassifs = [3, 6, 10, 11, 15, 16] // Mont-Blanc, Haute-Tarentaise, Vanoise, Oisans, Pelvoux
-  const isHigh = highMassifs.includes(massifId)
-  const risqueMax = isHigh ? 3 : 2
-
-  return {
-    massifId,
-    massifNom,
-    dateBulletin: `${todayIso}T16:00:00`,
-    dateEcheance: `${tomorrowIso}T18:00:00`,
-    dateValidite: `${tomorrowIso}T18:00:00`,
-    dateDiffusion: `${todayIso}T16:05:00`,
-    amendement: false,
-    isReferenceDemo: true,
-    risque: {
-      max: risqueMax,
-      risque1: risqueMax,
-      risque2: isHigh ? 2 : 1,
-      altitudeLimite: isHigh ? 2200 : 1800,
-      commentaire: `Indice de risque ${AVALANCHE_RISK[risqueMax].label.toLowerCase()} au-dessus de ${isHigh ? '2200m' : '1800m'}.`,
-      risqueMaxJ2: risqueMax,
-      risqueJ2: `Indice de risque ${AVALANCHE_RISK[risqueMax].label.toLowerCase()}`,
-      commentaireRisqueJ2: 'Stabilisation progressive sous l\'effet du tassement.',
-      accidentel: 'Plaques à vent formées lors des dernières perturbations, localement sensibles au passage d\'un seul skieur ou randonneur.',
-      naturel: 'Quelques départs spontanés de surface possibles aux heures chaudes en versants ensoleillés raides.',
-      resume: `Déclenchements provoqués : plaques friables principalement en versants Nord à Est. Départs spontanés : coulées humides au soleil.`,
-    },
-    pentes: {
-      N: true,
-      NE: true,
-      E: true,
-      SE: isHigh,
-      S: false,
-      SW: false,
-      W: isHigh,
-      NW: true,
-    },
-    stabilite: {
-      titre: 'Manteau neigeux avec instabilités résiduelles en altitude',
-      texte: `Les accumulations récentes formées sous le vent restent réactives dans les combes ombragées et contrepentes raides. Sous l'altitude charnière (${isHigh ? '2200m' : '1800m'}), le manteau est généralement plus stable bien qu'humide en surface avec l'ensoleillement de mi-journée. Prudence requise sur les ruptures de pentes et cols d'altitude.`,
-      sat: [AVALANCHE_SITUATIONS[2], AVALANCHE_SITUATIONS[1]],
-    },
-    qualite: {
-      texte: `Enneigement continu à partir de ${isHigh ? '1500m' : '1200m'} en versant Nord et ${isHigh ? '1800m' : '1500m'} en versant Sud. Neige encore froide et agréable à skier dans les versants ombragés abrités du vent. Les crêtes et sommets sont pelés par les rafales, laissant affleurer rochers et glace.`,
-    },
-    enneigement: {
-      limiteNord: isHigh ? 1400 : 1200,
-      limiteSud: isHigh ? 1700 : 1500,
-      niveaux: [
-        { altitude: 1500, nord: 35, sud: 15 },
-        { altitude: 2000, nord: 75, sud: 45 },
-        { altitude: 2500, nord: 130, sud: 90 },
-        { altitude: 3000, nord: 185, sud: 140 },
-      ],
-    },
-    neigeFraiche: {
-      altitudeRef: isHigh ? 2000 : 1800,
-      chutes24h: [
-        { date: todayIso, min: 5, max: 15 },
-        { date: `${todayIso} (hier)`, min: 10, max: 20 },
-      ],
-    },
-    meteo: {
-      altitudeVent1: 2000,
-      altitudeVent2: 3000,
-      commentaire: 'Vent de Nord-Ouest faiblissant en cours de journée, ciel clair à voilé.',
-      echeances: [
-        { date: `${tomorrowIso}T06:00:00`, ventForce1: 25, ventDir1: 'NO', ventForce2: 50, ventDir2: 'NO', iso0: 1600, pluieNeige: null, tempsSensible: 1 },
-        { date: `${tomorrowIso}T12:00:00`, ventForce1: 20, ventDir1: 'N', ventForce2: 40, ventDir2: 'NO', iso0: 2100, pluieNeige: null, tempsSensible: 0 },
-        { date: `${tomorrowIso}T18:00:00`, ventForce1: 15, ventDir1: 'N', ventForce2: 30, ventDir2: 'N', iso0: 2400, pluieNeige: null, tempsSensible: 2 },
-      ],
-    },
-  }
-}
-
-/**
  * Récupère le bulletin pour un massif donné.
- * Gère le cache local, l'invalidation automatique à 16h05, les requêtes API réelles
- * et le repli élégant en mode référence si le token est incomplet ou la météo fermée.
+ * Gère le cache local et l'invalidation automatique à 16h05. Aucun bulletin n'est inventé :
+ * si Météo-France ne renvoie rien (hors saison, clé, réseau), `bulletin` vaut null et `notice` explique pourquoi.
  *
  * @param {number} massifId - Identifiant numérique Météo-France (1 à 23 pour les Alpes)
  * @param {string} massifNom - Nom usuel du massif
  * @param {boolean} forceRefresh - Forcer le rechargement réseau
- * @returns {Promise<{ bulletin: Object, isLive: boolean, isCached: boolean, notice?: string, error?: string }>}
+ * @returns {Promise<{ bulletin: Object|null, isLive: boolean, isCached: boolean, cachedAt?: string, notice?: string }>}
  */
-export async function fetchAvalancheBulletin(massifId, massifNom, forceRefresh = false) {
+export async function fetchAvalancheBulletin(massifId, _massifNom, forceRefresh = false) {
   const cacheKey = `bra_cache_${massifId}`
 
-  // 1. Vérification du cache localStorage
+  // 1. Vérification du cache localStorage (uniquement de vrais bulletins Météo-France)
   if (!forceRefresh) {
     try {
       const raw = localStorage.getItem(cacheKey)
       if (raw) {
         const cached = JSON.parse(raw)
-        if (cached && !isCacheStale1605(cached.cachedAt)) {
+        if (cached?.isLive && !cached.data?.isReferenceDemo && !isCacheStale1605(cached.cachedAt)) {
           return {
             bulletin: cached.data,
             isLive: cached.isLive,
@@ -414,115 +345,43 @@ export async function fetchAvalancheBulletin(massifId, massifNom, forceRefresh =
     }
   }
 
-  const token = getActiveToken()
-  const isHeaderOnly = isJwtHeaderOnly(token)
+  let res
+  try {
+    res = await fetchWithTimeout(getBraUrl(massifId, 'xml'), 15000)
+  } catch {
+    return { bulletin: null, isLive: false, isCached: false, notice: OFFLINE_MESSAGE }
+  }
 
-  // 2. Si le token fourni est manifestement incomplet (seul le header copié sans payload/signature),
-  // on utilise immédiatement le bulletin de référence tout en informant l'utilisateur.
-  if (isHeaderOnly) {
-    const reference = getReferenceBulletin(massifId, massifNom)
-    const result = {
-      bulletin: reference,
+  if (!res.ok) {
+    return {
+      bulletin: null,
       isLive: false,
       isCached: false,
-      cachedAt: new Date().toISOString(),
-      notice:
-        'Clé API Météo-France incomplète : seul le header JWT a été fourni (il manque le corps et la signature). Le bulletin affiché est la version de référence pour ce massif. Vous pouvez saisir votre token complet ci-dessous pour activer le direct.',
-    }
-    try {
-      localStorage.setItem(cacheKey, JSON.stringify({ data: reference, isLive: false, cachedAt: result.cachedAt }))
-    } catch {
-      // Stockage saturé
-    }
-    return result
-  }
-
-  // 3. Appel de l'API Météo-France officielle
-  // On tente d'abord par le proxy Vite s'il est actif, sinon directement vers l'API publique
-  const endpoints = [
-    `${API_BASE_PROXY}/massif/BRA?id-massif=${massifId}&format=xml`,
-    `${API_BASE_DIRECT}/massif/BRA?id-massif=${massifId}&format=xml`,
-  ]
-
-  let lastError = null
-
-  for (const url of endpoints) {
-    try {
-      const ctrl = new AbortController()
-      const timeoutId = setTimeout(() => ctrl.abort(), 6000)
-
-      const res = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          apikey: token,
-          Accept: 'application/xml, text/xml, */*',
-        },
-        signal: ctrl.signal,
-      })
-      clearTimeout(timeoutId)
-
-      if (res.status === 200) {
-        const xmlText = await res.text()
-        const parsed = parseBulletinXml(xmlText)
-        parsed.isReferenceDemo = false
-
-        const cachedPayload = {
-          data: parsed,
-          isLive: true,
-          cachedAt: new Date().toISOString(),
-        }
-        try {
-          localStorage.setItem(cacheKey, JSON.stringify(cachedPayload))
-        } catch {}
-
-        return {
-          bulletin: parsed,
-          isLive: true,
-          isCached: false,
-          cachedAt: cachedPayload.cachedAt,
-        }
-      }
-
-      if (res.status === 401) {
-        lastError = 'Authentification rejetée par Météo-France (Code 401: Token invalide ou expiré).'
-        break
-      }
-
-      if (res.status === 404) {
-        lastError = 'Aucun bulletin actif diffusé actuellement par Météo-France pour ce massif (période estivale ou hors-saison).'
-        break
-      }
-    } catch (err) {
-      lastError = err.message
+      notice: (await readApiError(res)) || `Bulletin indisponible (erreur ${res.status}).`,
     }
   }
 
-  // 4. Repli sur le bulletin de référence si l'API est inaccessible
-  const fallback = getReferenceBulletin(massifId, massifNom)
-  return {
-    bulletin: fallback,
-    isLive: false,
-    isCached: false,
-    cachedAt: new Date().toISOString(),
-    notice:
-      lastError ||
-      'Impossible de joindre l\'API Météo-France en direct. Affichage du bulletin de référence pour ce massif.',
+  const xmlText = decodeXml(await res.arrayBuffer())
+  const offSeason = extractMessageXml(xmlText)
+  if (offSeason) {
+    return { bulletin: null, isLive: false, isCached: false, notice: offSeason }
   }
-}
 
-/**
- * URL de l'image officielle Météo-France pour un massif donné.
- */
-export function getMeteoFranceImageUrl(type, massifId) {
-  // Types : 'montagne-risques', 'rose-pentes', 'montagne-enneigement', 'graphe-neige-fraiche', 'apercu-meteo'
-  return `${API_BASE_DIRECT}/massif/image/${type}?id-massif=${massifId}`
-}
+  let parsed
+  try {
+    parsed = parseBulletinXml(xmlText)
+  } catch (err) {
+    return { bulletin: null, isLive: false, isCached: false, notice: err.message }
+  }
 
-/**
- * URL directe pour télécharger le PDF officiel Météo-France.
- */
-export function getMeteoFrancePdfUrl(massifId) {
-  return `${API_BASE_DIRECT}/massif/BRA?id-massif=${massifId}&format=pdf`
+  const cachedPayload = { data: parsed, isLive: true, cachedAt: new Date().toISOString() }
+  try {
+    localStorage.setItem(cacheKey, JSON.stringify(cachedPayload))
+  } catch {
+    // Stockage saturé ou indisponible
+  }
+
+  return { bulletin: parsed, isLive: true, isCached: false, cachedAt: cachedPayload.cachedAt }
 }
 
 // Cache mémoire des blobs PDF avec horodatage
@@ -530,7 +389,8 @@ const pdfBlobCache = new Map()
 
 /**
  * Télécharge le bulletin officiel Météo-France au format PDF (Blob).
- * Gère le cache, la vérification de fraîcheur 16h05 et le repli hors ligne.
+ * Gère le cache et la vérification de fraîcheur 16h05. Lève une erreur explicite
+ * (hors saison, clé, réseau) plutôt que d'afficher un autre bulletin.
  *
  * @param {number} massifId - Identifiant Météo-France du massif (1 à 23 pour les Alpes)
  * @param {boolean} forceRefresh - Forcer le re-téléchargement
@@ -544,57 +404,25 @@ export async function fetchAvalanchePdfBlob(massifId, forceRefresh = false) {
     }
   }
 
-  const token = getActiveToken()
-  const endpoints = [
-    `${API_BASE_PROXY}/massif/BRA?id-massif=${massifId}&format=pdf`,
-    `${API_BASE_DIRECT}/massif/BRA?id-massif=${massifId}&format=pdf`,
-  ]
-
-  let lastError = null
-
-  for (const url of endpoints) {
-    try {
-      const ctrl = new AbortController()
-      const timeoutId = setTimeout(() => ctrl.abort(), 8000)
-
-      const res = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          apikey: token,
-          Accept: 'application/pdf, */*',
-        },
-        signal: ctrl.signal,
-      })
-      clearTimeout(timeoutId)
-
-      if (res.ok) {
-        const rawBlob = await res.blob()
-        const pdfBlob = new Blob([rawBlob], { type: 'application/pdf' })
-        const payload = { blob: pdfBlob, timestamp: Date.now() }
-        pdfBlobCache.set(massifId, payload)
-        return payload
-      }
-
-      if (res.status === 401) {
-        lastError = 'Clé API Météo-France non autorisée (401)'
-        break
-      }
-    } catch (err) {
-      lastError = err.message
-    }
+  let res
+  try {
+    res = await fetchWithTimeout(getBraUrl(massifId, 'pdf'), 20000)
+  } catch {
+    throw new Error(OFFLINE_MESSAGE)
   }
 
-  // Repli sur le PDF de référence si indisponible hors-saison
-  try {
-    const fallbackRes = await fetch('/data/sample_bera.pdf')
-    if (fallbackRes.ok) {
-      const rawBlob = await fallbackRes.blob()
-      const pdfBlob = new Blob([rawBlob], { type: 'application/pdf' })
-      const payload = { blob: pdfBlob, timestamp: Date.now() }
-      pdfBlobCache.set(massifId, payload)
-      return payload
-    }
-  } catch {}
+  if (!res.ok) {
+    throw new Error((await readApiError(res)) || `Bulletin indisponible (erreur ${res.status}).`)
+  }
 
-  throw new Error(lastError || 'Impossible de récupérer le bulletin PDF Météo-France.')
+  const contentType = (res.headers.get('content-type') || '').toLowerCase()
+  if (!contentType.includes('pdf')) {
+    const message = extractMessageXml(decodeXml(await res.arrayBuffer()))
+    throw new Error(message || 'Météo-France n’a pas fourni de bulletin PDF pour ce massif.')
+  }
+
+  const rawBlob = await res.blob()
+  const payload = { blob: new Blob([rawBlob], { type: 'application/pdf' }), timestamp: Date.now() }
+  pdfBlobCache.set(massifId, payload)
+  return payload
 }
