@@ -125,6 +125,9 @@ self.addEventListener('fetch', (event) => {
           }
           return networkRes
         } catch {
+          // En ligne, l'échec est passager : le signaler pour que la carte redemande la tuile
+          // (un pixel transparent serait pris pour une tuile valide et laisserait un trou)
+          if (self.navigator.onLine) return Response.error()
           // Hors-ligne et tuile non téléchargée : renvoyer le pixel transparent pour ne pas casser la carte Leaflet
           return fetch(TRANSPARENT_TILE_BASE64)
         }
