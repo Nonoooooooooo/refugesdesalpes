@@ -160,13 +160,12 @@ html, body, #root {
   will-change: transform;
 }
 
+/* Fond clair, proche du plan IGN : une tuile encore en chargement ne laisse pas de trou noir.
+   Pas de will-change sur chaque tuile : une couche graphique par tuile sature la mémoire de Safari iOS */
 .leaflet-container {
-  background: #0b1210;
+  background: #e6e9e3;
   font-family: inherit;
   -webkit-tap-highlight-color: transparent;
-}
-.leaflet-tile {
-  will-change: transform;
 }
 .leaflet-zoom-animated {
   will-change: transform;

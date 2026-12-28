@@ -28,6 +28,7 @@ import { useFavorites } from './context/FavoritesContext.jsx'
 import OfflineModal from './features/offline/OfflineModal.jsx'
 import { useOfflineStatus } from './features/offline/useOfflineStatus.js'
 import { getOfflineRefugesForBbox, getSavedZones, getSavedZonesMaxZoom } from './features/offline/offlineService.js'
+import MapStability from './components/MapStability.jsx'
 import { useTrackRecorder } from './features/tracking/useTrackRecorder'
 import TrackLayer from './features/tracking/TrackLayer'
 import TrackRecorderHUD from './features/tracking/TrackRecorderHUD'
@@ -500,6 +501,7 @@ export default function App() {
         wheelDebounceTime={40}
         className="h-full w-full"
       >
+        <MapStability />
         {/* Panes: tuiles (200) < toponymie (250) < overlay (400) < marqueurs (600) */}
         <Pane name="labels" style={{ zIndex: 250, pointerEvents: 'none' }} />
         {baseLayer === 'satellite' && (
