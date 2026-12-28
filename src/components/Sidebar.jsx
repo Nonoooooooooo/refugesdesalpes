@@ -20,6 +20,7 @@ import { fetchGooglePlacesPhotos } from '../lib/google-places'
 import { dedupePhotos } from '../lib/dedupe'
 import { typeInfo, isPointClosed } from '../lib/types.jsx'
 import { cleanText } from '../lib/text'
+import { trackEvent } from '../lib/analytics'
 import { useFavorites } from '../context/FavoritesContext.jsx'
 import Gallery from './Gallery.jsx'
 import AvalancheModal from '../features/avalanche/AvalancheModal.jsx'
@@ -103,6 +104,7 @@ export default function Sidebar({ point, onClose, onOpenRadar }) {
   const isFav = isFavorite(point.id)
 
   const handleToggleFav = () => {
+    if (!isFav) trackEvent('favorite_add', { item_id: point.id, item_name: d?.nom ?? point.nom })
     toggleFavorite({
       id: point.id,
       nom: d?.nom ?? point.nom,
@@ -305,6 +307,9 @@ export default function Sidebar({ point, onClose, onOpenRadar }) {
                   href={d.lien}
                   target="_blank"
                   rel="noreferrer"
+                  onClick={() =>
+                    trackEvent('refuge_contact_click', { item_id: point.id, item_name: d.nom ?? point.nom })
+                  }
                   className="glass-btn flex items-center justify-center gap-2 rounded-2xl bg-white/10 py-2.5 text-sm font-medium"
                 >
                   Voir sur Refuges.info <ExternalLink size={14} />

@@ -415,12 +415,14 @@ export default function App() {
     setSelected(p)
     setFlyTarget({ lat: p.lat, lng: p.lng, zoom: 13, t: Date.now() })
     trackEvent('select_content', { content_type: 'refuge', item_id: p.id, item_name: p.nom })
+    trackEvent('refuge_open', { item_id: p.id, item_name: p.nom })
   }, [])
 
   const handleSelectRefuge = useCallback((refuge) => {
     setSelected(refuge)
     setFlyTarget({ lat: refuge.lat, lng: refuge.lng, zoom: 13, t: Date.now() })
     trackEvent('select_content', { content_type: 'refuge', item_id: refuge.id, item_name: refuge.nom })
+    trackEvent('refuge_open', { item_id: refuge.id, item_name: refuge.nom })
     setPoints((prev) => {
       if (prev.some((p) => p.id === refuge.id)) return prev
       return [refuge, ...prev]
@@ -692,6 +694,11 @@ export default function App() {
         onStopAndSave={async (name) => {
           const newTrack = await trackRecorder.stopAndSaveRecording(name)
           if (newTrack) {
+            // Ni nom ni position : seulement l'ordre de grandeur de la sortie
+            trackEvent('track_saved', {
+              distance_km: Math.round((newTrack.distance || 0) / 1000),
+              duration_min: Math.round((newTrack.duration || 0) / 60),
+            })
             reloadSavedTracks()
             handleSelectTrackToView(newTrack)
           }

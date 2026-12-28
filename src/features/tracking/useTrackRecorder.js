@@ -46,6 +46,8 @@ export function useTrackRecorder() {
   const lastValidAltRef = useRef(null)
   const pointsRef = useRef([])
   const statsRef = useRef(stats)
+  const isRecordingRef = useRef(false)
+  const isPausedRef = useRef(false)
   const startTimeRef = useRef(null)
   const pausedTimeAccumulatedRef = useRef(0)
   const lastPauseStartRef = useRef(null)
@@ -55,6 +57,12 @@ export function useTrackRecorder() {
     pointsRef.current = points
     statsRef.current = stats
   }, [points, stats])
+
+  // watchPosition garde le même callback pendant tout l'enregistrement : il lit l'état courant via ces refs
+  useEffect(() => {
+    isRecordingRef.current = isRecording
+    isPausedRef.current = isPaused
+  }, [isRecording, isPaused])
 
   // Gestion du Screen Wake Lock pour garder l'écran allumé sous la neige/gants
   const requestWakeLock = useCallback(async () => {
@@ -240,7 +248,7 @@ export function useTrackRecorder() {
       setCurrentLocation(loc)
 
       // Si pas en enregistrement actif ou en pause, on ne stocke pas le tracé
-      if (!isRecording || isPaused) {
+      if (!isRecordingRef.current || isPausedRef.current) {
         return
       }
 
@@ -295,7 +303,15 @@ export function useTrackRecorder() {
         accuracy: Math.round(loc.accuracy),
       }
 
-      setPoints((prev) => [...prev, pointRecord])
+      // Refs à jour immédiatement : plusieurs positions peuvent arriver avant le prochain rendu (sortie de veille)
+      pointsRef.current = [...prevPoints, pointRecord]
+      statsRef.current = {
+        ...statsRef.current,
+        distance: totalDist,
+        elevationGain: newDPlus,
+        elevationLoss: newDMinus,
+      }
+      setPoints(pointsRef.current)
 
       setStats((prev) => {
         const nextMin =
@@ -323,7 +339,7 @@ export function useTrackRecorder() {
         }
       })
     },
-    [isRecording, isPaused],
+    [],
   )
 
   // Démarrer l'enregistrement
@@ -421,10 +437,12 @@ export function useTrackRecorder() {
       const currentPoints = pointsRef.current
       const currentStats = statsRef.current
 
+      // Arrêt avant les écritures : sinon le chronomètre peut réenregistrer le brouillon juste après son effacement
+      setIsRecording(false)
+      setIsPaused(false)
+
       if (currentPoints.length < 2) {
         // Pas assez de points pour une trace valable
-        setIsRecording(false)
-        setIsPaused(false)
         setPoints([])
         await clearActiveDraft()
         return null
@@ -468,8 +486,6 @@ export function useTrackRecorder() {
         // ignore
       }
 
-      setIsRecording(false)
-      setIsPaused(false)
       setIsBacktrackMode(false)
       setPoints([])
       setStats({
@@ -497,10 +513,10 @@ export function useTrackRecorder() {
     }
     releaseWakeLock()
     stopBackgroundKeeper()
-    await clearActiveDraft()
-
     setIsRecording(false)
     setIsPaused(false)
+    await clearActiveDraft()
+
     setIsBacktrackMode(false)
     setPoints([])
     setStats({
@@ -519,14 +535,25 @@ export function useTrackRecorder() {
   // Reprendre un brouillon restauré suite à un rechargement de page
   const resumeDraft = useCallback(() => {
     if (!recoverableDraftData) return
-    setPoints(recoverableDraftData.points || [])
-    if (recoverableDraftData.stats) {
-      setStats(recoverableDraftData.stats)
+    const { points: draftPoints = [], stats: draftStats, startTime } = recoverableDraftData
+    // Refs renseignées avant startRecording, qui remet les statistiques à zéro s'il n'y a aucun point
+    pointsRef.current = draftPoints
+    setPoints(draftPoints)
+    if (draftStats) {
+      statsRef.current = draftStats
+      setStats(draftStats)
     }
-    startTimeRef.current = recoverableDraftData.startTime || Date.now()
     setHasRecoverableDraft(false)
     setRecoverableDraftData(null)
     startRecording()
+
+    // startRecording repart de maintenant : on rétablit le départ d'origine, sans compter le temps d'interruption
+    startTimeRef.current = startTime || Date.now()
+    pausedTimeAccumulatedRef.current = Math.max(
+      0,
+      Date.now() - startTimeRef.current - (draftStats?.duration || 0) * 1000,
+    )
+    lastValidAltRef.current = draftStats?.currentAltitude ?? null
   }, [recoverableDraftData, startRecording])
 
   const discardDraft = useCallback(async () => {
