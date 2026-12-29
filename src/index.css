@@ -1,5 +1,17 @@
 @import "tailwindcss";
 
+/* Téléphone debout ou couché : un écran couché dépasse 640 px de large mais reste bas et tactile */
+@custom-variant phone {
+  @media (width < 40rem), (height < 30rem) and (pointer: coarse) {
+    @slot;
+  }
+}
+@custom-variant phone-wide {
+  @media (width >= 40rem) and (height < 30rem) and (pointer: coarse) {
+    @slot;
+  }
+}
+
 html, body, #root {
   height: 100%;
   width: 100%;
