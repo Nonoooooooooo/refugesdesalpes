@@ -17,7 +17,7 @@ import {
 import { typeInfo } from '../../lib/types.jsx'
 import { Map as MapLibreMap, Marker, NavigationControl } from './maplibre.js'
 import { SKY_BACKGROUND, Terrain3DLoader } from './Terrain3DFallback.jsx'
-import { animateCamera, placeCamera } from './camera.js'
+import { animateCamera, placeCamera, targetDistance } from './camera.js'
 import './terrain3d.css'
 
 const DEM_SOURCE = 'mapterhorn-dem'
@@ -242,9 +242,10 @@ export default function Terrain3DModal({ point, onClose }) {
       if (!map) return
       stopPOVAnimation()
       const height = customHeight ?? eyeHeightRef.current
-      const camera = { lng, lat, alt: getRefugeAltitude() * exaggeration + height, bearing, pitch, fov: povFovRef.current }
-      if (animate) stopAnimationRef.current = animateCamera(map, camera, duration)
-      else placeCamera(map, camera)
+      const alt3d = getRefugeAltitude() * exaggeration + height
+      const camera = { lng, lat, alt: alt3d, bearing, pitch, fov: povFovRef.current, distance: targetDistance(height) }
+      if (!animate) placeCamera(map, camera)
+      else stopAnimationRef.current = animateCamera(map, camera, duration, () => { stopAnimationRef.current = null })
     },
     [getRefugeAltitude, stopPOVAnimation, lng, lat, exaggeration]
   )
@@ -346,8 +347,17 @@ export default function Terrain3DModal({ point, onClose }) {
       if (Math.abs(getRefugeAltitude(true) - before) < 1) return
       applyPOVCamera(povBearingRef.current, povPitchRef.current, eyeHeightRef.current, true)
     }
+    // Téléphone tourné, fenêtre redimensionnée : MapLibre garde le point visé et déplace la caméra, qui quittait le
+    // refuge de près de 200 m. Une animation en cours se recale d'elle-même à l'image suivante.
+    const onResize = () => {
+      if (!stopAnimationRef.current) applyPOVCamera(povBearingRef.current, povPitchRef.current)
+    }
     map.on('idle', onIdle)
-    return () => map.off('idle', onIdle)
+    map.on('resize', onResize)
+    return () => {
+      map.off('idle', onIdle)
+      map.off('resize', onResize)
+    }
   }, [viewMode, getRefugeAltitude, applyPOVCamera])
 
   // Bascule Mode Orbite / Mode POV
@@ -463,7 +473,8 @@ export default function Terrain3DModal({ point, onClose }) {
     setPovFov(val)
     povFovRef.current = val
     if (viewMode === 'pov') {
-      applyFOV(val)
+      // Recalcule aussi la position : changer le champ seul éloignait la caméra du refuge (jusqu'à 100 m)
+      applyPOVCamera(povBearingRef.current, povPitchRef.current, eyeHeightRef.current, true)
     }
   }
 
