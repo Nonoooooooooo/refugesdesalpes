@@ -28,9 +28,22 @@ import AvalanchePdfModal from '../features/avalanche/AvalanchePdfModal.jsx'
 import { findMassifByCoords } from '../features/avalanche/massifLookup'
 import RefugeWeatherSection from '../features/meteo/RefugeWeatherSection.jsx'
 import SunModal from '../features/sun/SunModal.jsx'
+import Terrain3DFallback from '../features/terrain3d/Terrain3DFallback.jsx'
+import {
+  loadTerrain3D,
+  preconnectTiles,
+  preloadTerrain3D,
+  schedulePreloadTerrain3D,
+} from '../features/terrain3d/preload.js'
 
 // Chargée à la demande : la vue 3D embarque MapLibre (~1 Mo), inutile au premier affichage de la carte
-const Terrain3DModal = lazy(() => import('../features/terrain3d/Terrain3DModal.jsx'))
+const Terrain3DModal = lazy(loadTerrain3D)
+
+// Survol, doigt posé ou focus sur « Vue 3D » : gagne le temps qui reste avant le clic
+const prepare3D = () => {
+  preloadTerrain3D()
+  preconnectTiles()
+}
 
 export default function Sidebar({ point, onClose, onOpenRadar }) {
   const [state, setState] = useState({ loading: true, error: null, data: null })
@@ -95,6 +108,12 @@ export default function Sidebar({ point, onClose, onOpenRadar }) {
     loadData()
     return () => ctrl.abort()
   }, [point.id, point.lat, point.lng, attempt])
+
+  // Le moteur 3D se télécharge au repos, une fois la fiche affichée : il ne retarde ni la carte ni la fiche
+  useEffect(() => {
+    if (state.loading) return
+    return schedulePreloadTerrain3D()
+  }, [state.loading])
 
   const retry = useCallback(() => setAttempt((a) => a + 1), [])
   const { color, Icon, label } = typeInfo(point.type)
@@ -201,6 +220,9 @@ export default function Sidebar({ point, onClose, onOpenRadar }) {
           {/* Boutons d'actions rapides (Vue 3D, Radar Météo et Bulletin Avalanche BERA) */}
           <div className="flex flex-wrap items-center gap-2">
             <button
+              onPointerEnter={prepare3D}
+              onPointerDown={prepare3D}
+              onFocus={prepare3D}
               onClick={() => setShow3D(true)}
               className="rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 px-3 py-1.5 text-xs font-medium text-white/75 hover:text-white transition-all active:scale-95"
             >
@@ -345,7 +367,7 @@ export default function Sidebar({ point, onClose, onOpenRadar }) {
       </aside>
 
       {show3D && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<Terrain3DFallback onClose={() => setShow3D(false)} />}>
           <Terrain3DModal
             point={{
               ...point,
