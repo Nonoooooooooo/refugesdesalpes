@@ -1,7 +1,4 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react'
-import * as maplibregl from 'maplibre-gl'
-import 'maplibre-gl/dist/maplibre-gl.css'
-import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 import {
   X,
   RotateCw,
@@ -9,7 +6,6 @@ import {
   Compass,
   Maximize2,
   Minimize2,
-  Loader2,
   Satellite,
   Map as MapIcon,
   Eye,
@@ -19,10 +15,128 @@ import {
   Maximize,
 } from 'lucide-react'
 import { typeInfo } from '../../lib/types.jsx'
+import { Map as MapLibreMap, Marker, NavigationControl } from './maplibre.js'
+import { SKY_BACKGROUND, Terrain3DLoader } from './Terrain3DFallback.jsx'
+import { animateCamera, placeCamera } from './camera.js'
 
-// Configuration obligatoire pour Vite : injecter l'URL du Web Worker MapLibre
-if (maplibregl.setWorkerUrl) {
-  maplibregl.setWorkerUrl(workerUrl)
+const DEM_SOURCE = 'mapterhorn-dem'
+
+// Relief à l'échelle réelle par défaut ; l'exagération reste un choix volontaire
+const DEFAULT_EXAGGERATION = 1
+const EXAGGERATION_CHOICES = [
+  { val: 1, label: 'Réel', title: "Relief à l'échelle réelle" },
+  { val: 1.5, label: '1,5x', title: 'Relief exagéré 1,5 fois' },
+  { val: 2, label: '2x', title: 'Relief exagéré 2 fois' },
+  { val: 2.5, label: '2,5x', title: 'Relief exagéré 2,5 fois' },
+]
+
+// Au-delà de 2, un écran de téléphone (densité 3) dessine 2 fois plus de pixels sans détail visible en plus
+const MAX_PIXEL_RATIO = 2
+
+// Finesse des tuiles selon la distance [écart de zoom maximal à l'écran, densité tolérée au loin]
+const AERIAL_DETAIL = [5, 1]
+const POV_DETAIL = [9.314, 3]
+
+// Ciel et brume lointaine, à la place du fond noir au-dessus des sommets
+const SKY = {
+  'sky-color': '#7fb2e5',
+  'horizon-color': '#dbe8f3',
+  'fog-color': '#dbe8f3',
+  'fog-ground-blend': 0.75,
+  'horizon-fog-blend': 0.6,
+  'sky-horizon-blend': 0.7,
+  'atmosphere-blend': 0,
+}
+
+function build3DStyle() {
+  return {
+    version: 8,
+    sources: {
+      // Une seule source d'altitude pour le relief ET l'ombrage : avec deux sources, MapLibre
+      // téléchargeait plus de deux fois plus de tuiles (~180 Ko pièce), pour un ombrage à peine plus fin.
+      [DEM_SOURCE]: {
+        type: 'raster-dem',
+        tiles: ['https://tiles.mapterhorn.com/{z}/{x}/{y}.webp'],
+        encoding: 'terrarium',
+        tileSize: 512,
+        maxzoom: 16,
+        attribution: '&copy; Mapterhorn',
+      },
+      'esri-satellite': {
+        type: 'raster',
+        tiles: [
+          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        ],
+        tileSize: 256,
+        maxzoom: 18,
+        attribution: '&copy; Esri',
+      },
+      'osm-outdoor': {
+        type: 'raster',
+        tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+        tileSize: 256,
+        maxzoom: 19,
+        attribution: '&copy; OpenStreetMap Contributors | Mapterhorn',
+      },
+    },
+    layers: [
+      {
+        id: 'satellite-layer',
+        type: 'raster',
+        source: 'esri-satellite',
+        layout: { visibility: 'none' },
+      },
+      {
+        id: 'outdoor-layer',
+        type: 'raster',
+        source: 'osm-outdoor',
+        layout: { visibility: 'visible' },
+      },
+      {
+        id: 'hillshade-layer',
+        type: 'hillshade',
+        source: DEM_SOURCE,
+        paint: {
+          'hillshade-shadow-color': '#1e293b',
+          'hillshade-highlight-color': '#ffffff',
+          'hillshade-exaggeration': 0.45,
+        },
+        layout: { visibility: 'visible' },
+      },
+    ],
+    sky: SKY,
+    terrain: { source: DEM_SOURCE, exaggeration: DEFAULT_EXAGGERATION },
+  }
+}
+
+// Marqueur HTML 3D du refuge ; `update` le modifie sur place quand la fiche se complète
+function createRefugeMarker() {
+  const el = document.createElement('div')
+  el.className = 'group relative flex flex-col items-center cursor-pointer pointer-events-auto'
+
+  const badge = document.createElement('div')
+  badge.className = 'flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold text-white shadow-2xl border-2 border-white/90 backdrop-blur-md'
+  const nameSpan = document.createElement('span')
+  const altSpan = document.createElement('span')
+  altSpan.className = 'opacity-90 font-normal'
+  badge.append(nameSpan, altSpan)
+
+  const arrow = document.createElement('div')
+  arrow.className = 'h-2.5 w-2.5 rotate-45 transform -mt-1.5 shadow-md border-r-2 border-b-2 border-white/80'
+
+  const dot = document.createElement('div')
+  dot.className = 'h-2 w-2 rounded-full mt-0.5 opacity-80 ring-2 ring-white'
+
+  el.append(badge, arrow, dot)
+
+  const update = ({ nom, alt, color }) => {
+    nameSpan.textContent = nom || 'Point'
+    altSpan.textContent = alt ? `(${alt}m)` : ''
+    altSpan.hidden = !alt
+    for (const part of [badge, arrow, dot]) part.style.background = color
+  }
+
+  return { marker: new Marker({ element: el, anchor: 'bottom' }), update }
 }
 
 function getCardinalLabel(deg) {
@@ -46,10 +160,12 @@ export default function Terrain3DModal({ point, onClose }) {
   const mapInstanceRef = useRef(null)
   const markerRef = useRef(null)
 
-  const [loading, setLoading] = useState(true)
+  // 'vide' : rien de dessiné · 'partiel' : la vue se précise · 'pret' · 'echec' : aucune tuile reçue
+  const [loadPhase, setLoadPhase] = useState('vide')
+  const [isSlow, setIsSlow] = useState(false)
   const [viewMode, setViewMode] = useState('orbit') // 'orbit' | 'pov'
   const [isRotating, setIsRotating] = useState(false)
-  const [exaggeration, setExaggeration] = useState(1.5)
+  const [exaggeration, setExaggeration] = useState(DEFAULT_EXAGGERATION)
   const [base3d, setBase3d] = useState('outdoor') // 'outdoor' | 'satellite'
   const [isFullscreen, setIsFullscreen] = useState(false)
 
@@ -65,6 +181,7 @@ export default function Terrain3DModal({ point, onClose }) {
   const eyeHeightRef = useRef(8)
   const povFovRef = useRef(75)
   const cachedAltitudeRef = useRef(null)
+  const stopAnimationRef = useRef(null)
 
   // Drag souris / tactile incrémental fluide
   const isDraggingRef = useRef(false)
@@ -75,90 +192,49 @@ export default function Terrain3DModal({ point, onClose }) {
   const animFrameRef = useRef(null)
 
   const { color, Icon, label } = typeInfo(point?.type)
+  const markerUpdateRef = useRef(null)
 
-  // Récupère ou met en cache l'altitude du refuge
-  const getRefugeAltitude = useCallback(() => {
-    if (cachedAltitudeRef.current != null) return cachedAltitudeRef.current
-    let alt = Number(point?.alt)
-    if (!alt || isNaN(alt)) {
-      const map = mapInstanceRef.current
-      if (map) {
-        try {
-          const terrainAlt = map.queryTerrainElevation?.([point.lng, point.lat])
-          if (terrainAlt != null && !isNaN(terrainAlt)) {
-            alt = terrainAlt / (exaggeration || 1)
-          }
-        } catch {}
+  // `point` est un nouvel objet à chaque rendu de la fiche : ne dépendre que de ses valeurs,
+  // sinon la carte 3D entière était détruite et rechargée quand les détails du refuge arrivaient
+  const lng = point?.lng
+  const lat = point?.lat
+  const nom = point?.nom
+  const alt = point?.alt
+
+  // Altitude réelle du sol au refuge. Celle du terrain dessiné passe avant celle de la fiche, qui peut en
+  // différer de plusieurs dizaines de mètres et placer la caméra sous terre ; gardée en cache pour rester
+  // stable pendant les gestes, `refresh` la relit quand des tuiles plus précises sont arrivées.
+  const getRefugeAltitude = useCallback(
+    (refresh = false) => {
+      if (cachedAltitudeRef.current != null && !refresh) return cachedAltitudeRef.current
+      const drawn = mapInstanceRef.current?.queryTerrainElevation([lng, lat])
+      if (drawn > 0) {
+        cachedAltitudeRef.current = drawn / exaggeration
+        return cachedAltitudeRef.current
       }
-    }
-    if (!alt || isNaN(alt)) alt = 2000
-    cachedAltitudeRef.current = alt
-    return alt
-  }, [point, exaggeration])
-
-  // Calcule la configuration de caméra stable pour le mode POV
-  // Utilise un point cible géométrique sur l'horizon à distance fixe pour éliminer les sauts de raycast
-  const getCameraOptionsForPOV = useCallback(
-    (bearing, pitch, customHeight) => {
-      const map = mapInstanceRef.current
-      if (!map || !point) return null
-      const baseAlt = getRefugeAltitude()
-      const height = customHeight ?? eyeHeightRef.current
-      const cameraAlt = baseAlt * (exaggeration || 1) + height
-
-      // Distance cible fixe sur l'horizon (2500m) pour une géométrie de vue parfaitement stable
-      const targetDist = 2500
-      const bearingRad = (bearing * Math.PI) / 180
-      const pitchRad = (pitch * Math.PI) / 180
-      const latRad = (point.lat * Math.PI) / 180
-
-      const dLng = (targetDist * Math.sin(bearingRad)) / (111320 * Math.cos(latRad))
-      const dLat = (targetDist * Math.cos(bearingRad)) / 110540
-      const toLng = point.lng + dLng
-      const toLat = point.lat + dLat
-
-      // Inclinaison : altitude cible calculée trigonométriquement
-      const tanP = Math.tan(pitchRad)
-      const toAlt = cameraAlt - (tanP > 0 ? targetDist / tanP : 0)
-
-      try {
-        if (typeof map.calculateCameraOptionsFromTo === 'function') {
-          return map.calculateCameraOptionsFromTo(
-            [point.lng, point.lat],
-            cameraAlt,
-            [toLng, toLat],
-            toAlt
-          )
-        }
-      } catch (err) {
-        console.warn('calculateCameraOptionsFromTo error:', err)
-      }
-
-      // Fallback
-      return {
-        center: [toLng, toLat],
-        zoom: 14.5,
-        pitch,
-        bearing,
-      }
+      return cachedAltitudeRef.current ?? (Number(alt) || 2000)
     },
-    [getRefugeAltitude, point, exaggeration]
+    [lng, lat, alt, exaggeration]
   )
 
-  // Applique la caméra POV
+  // Interrompt l'animation de caméra POV en cours
+  const stopPOVAnimation = useCallback(() => {
+    stopAnimationRef.current?.()
+    stopAnimationRef.current = null
+  }, [])
+
+  // Applique la caméra POV : au refuge, à la hauteur choisie au-dessus du sol affiché
   const applyPOVCamera = useCallback(
-    (bearing, pitch, customHeight, animate = false) => {
+    (bearing, pitch, customHeight, animate = false, duration = 600) => {
       const map = mapInstanceRef.current
       if (!map) return
-      const opts = getCameraOptionsForPOV(bearing, pitch, customHeight)
-      if (!opts) return
-      if (animate) {
-        map.easeTo({ ...opts, duration: 600, essential: true })
-      } else {
-        map.jumpTo(opts)
-      }
+      stopPOVAnimation()
+      const height = customHeight ?? eyeHeightRef.current
+      const camera = { lng, lat, alt: getRefugeAltitude() * exaggeration + height, bearing, pitch, fov: povFovRef.current }
+      if (animate) stopAnimationRef.current = animateCamera(map, camera, duration)
+      else placeCamera(map, camera)
     },
-    [getCameraOptionsForPOV]
+    [getRefugeAltitude, stopPOVAnimation, lng, lat, exaggeration]
   )
 
   // Applique le champ de vision (Field of View)
@@ -176,160 +252,91 @@ export default function Terrain3DModal({ point, onClose }) {
 
   // Initialisation de la carte MapLibre 3D avec Mapterhorn DEM
   useEffect(() => {
-    if (!containerRef.current || !point) return
+    if (!containerRef.current || lng == null || lat == null) return
 
-    const style = {
-      version: 8,
-      sources: {
-        'mapterhorn-dem': {
-          type: 'raster-dem',
-          tiles: ['https://tiles.mapterhorn.com/{z}/{x}/{y}.webp'],
-          encoding: 'terrarium',
-          tileSize: 512,
-          maxzoom: 16,
-          attribution: '&copy; Mapterhorn',
-        },
-        'mapterhorn-hillshade': {
-          type: 'raster-dem',
-          tiles: ['https://tiles.mapterhorn.com/{z}/{x}/{y}.webp'],
-          encoding: 'terrarium',
-          tileSize: 512,
-          maxzoom: 16,
-        },
-        'esri-satellite': {
-          type: 'raster',
-          tiles: [
-            'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-          ],
-          tileSize: 256,
-          maxzoom: 18,
-          attribution: '&copy; Esri',
-        },
-        'osm-outdoor': {
-          type: 'raster',
-          tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-          tileSize: 256,
-          maxzoom: 19,
-          attribution: '&copy; OpenStreetMap Contributors | Mapterhorn',
-        },
-      },
-      layers: [
-        {
-          id: 'satellite-layer',
-          type: 'raster',
-          source: 'esri-satellite',
-          layout: {
-            visibility: 'none',
-          },
-        },
-        {
-          id: 'outdoor-layer',
-          type: 'raster',
-          source: 'osm-outdoor',
-          layout: {
-            visibility: 'visible',
-          },
-        },
-        {
-          id: 'hillshade-layer',
-          type: 'hillshade',
-          source: 'mapterhorn-hillshade',
-          paint: {
-            'hillshade-shadow-color': '#1e293b',
-            'hillshade-highlight-color': '#ffffff',
-            'hillshade-exaggeration': 0.45,
-          },
-          layout: {
-            visibility: 'visible',
-          },
-        },
-      ],
-      terrain: {
-        source: 'mapterhorn-dem',
-        exaggeration: 1.5,
-      },
+    let map
+    try {
+      map = new MapLibreMap({
+        container: containerRef.current,
+        style: build3DStyle(),
+        center: [lng, lat],
+        zoom: 13.5,
+        pitch: 72,
+        bearing: 45,
+        maxPitch: 85,
+        attributionControl: false,
+        pixelRatio: Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO),
+      })
+    } catch (err) {
+      // WebGL indisponible (navigateur ancien, mémoire graphique saturée)
+      console.warn('Vue 3D indisponible :', err)
+      setLoadPhase('echec')
+      return
     }
-
-    const map = new maplibregl.Map({
-      container: containerRef.current,
-      style,
-      center: [point.lng, point.lat],
-      zoom: 13.5,
-      pitch: 72,
-      bearing: 45,
-      maxPitch: 85,
-      attributionControl: false,
-    })
 
     mapInstanceRef.current = map
     window.__map3d = map
 
-    map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right')
+    map.addControl(new NavigationControl({ visualizePitch: true }), 'bottom-right')
 
-    const done = () => setLoading(false)
-    map.once('load', done)
-    map.once('render', done)
-    map.once('idle', done)
+    // Vue très inclinée : moins de tuiles au loin, où elles ne couvrent que quelques pixels
+    map.once('style.load', () => map.setSourceTileLodParams(...AERIAL_DETAIL))
 
-    const safetyTimer = setTimeout(done, 500)
+    // Le marqueur n'attend pas la fin du chargement : il montre tout de suite où est le refuge
+    const { marker, update } = createRefugeMarker()
+    marker.setLngLat([lng, lat]).addTo(map)
+    markerRef.current = marker
+    markerUpdateRef.current = update
 
-    map.on('load', () => {
-      done()
-      try {
-        map.setTerrain({ source: 'mapterhorn-dem', exaggeration: 1.5 })
-      } catch (err) {
-        console.warn('setTerrain error:', err)
-      }
-
-      // Marqueur HTML 3D du refuge
-      try {
-        const el = document.createElement('div')
-        el.className = 'group relative flex flex-col items-center cursor-pointer pointer-events-auto'
-        const badge = document.createElement('div')
-        badge.style.background = color
-        badge.className = 'flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold text-white shadow-2xl border-2 border-white/90 backdrop-blur-md'
-
-        const nameSpan = document.createElement('span')
-        nameSpan.textContent = point.nom || 'Point'
-        badge.appendChild(nameSpan)
-
-        if (point.alt) {
-          const altSpan = document.createElement('span')
-          altSpan.className = 'opacity-90 font-normal'
-          altSpan.textContent = ` (${point.alt}m)`
-          badge.appendChild(altSpan)
-        }
-
-        const arrow = document.createElement('div')
-        arrow.style.background = color
-        arrow.className = 'h-2.5 w-2.5 rotate-45 transform -mt-1.5 shadow-md border-r-2 border-b-2 border-white/80'
-
-        const dot = document.createElement('div')
-        dot.style.background = color
-        dot.className = 'h-2 w-2 rounded-full mt-0.5 opacity-80 ring-2 ring-white'
-
-        el.appendChild(badge)
-        el.appendChild(arrow)
-        el.appendChild(dot)
-
-        const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
-          .setLngLat([point.lng, point.lat])
-          .addTo(map)
-
-        markerRef.current = marker
-      } catch (e) {
-        console.warn('Marker creation error:', e)
-      }
-    })
+    // Le message reste affiché tant que la vue n'est pas complète
+    setLoadPhase('vide')
+    setIsSlow(false)
+    let drawn = false
+    const onData = (e) => {
+      if (!e.tile || e.sourceId === DEM_SOURCE) return
+      drawn = true
+      map.off('data', onData)
+      map.once('render', () => setLoadPhase((p) => (p === 'vide' ? 'partiel' : p)))
+    }
+    map.on('data', onData)
+    map.once('idle', () => setLoadPhase(drawn ? 'pret' : 'echec'))
+    const slowTimer = setTimeout(() => setIsSlow(true), 10000)
 
     return () => {
-      clearTimeout(safetyTimer)
+      clearTimeout(slowTimer)
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current)
       if (pendingRafRef.current) cancelAnimationFrame(pendingRafRef.current)
+      pendingRafRef.current = null
+      stopAnimationRef.current?.()
+      stopAnimationRef.current = null
+      cachedAltitudeRef.current = null
       map.remove()
       mapInstanceRef.current = null
+      markerRef.current = null
+      markerUpdateRef.current = null
+      // Ne pas retenir la carte fermée en mémoire (tuiles et textures), précieuse sur iPhone
+      if (window.__map3d === map) window.__map3d = null
     }
-  }, [point, color])
+  }, [lng, lat])
+
+  // Nom, altitude et couleur du marqueur, complétés quand les détails de la fiche arrivent
+  useEffect(() => {
+    markerUpdateRef.current?.({ nom, alt, color })
+  }, [nom, alt, color, lng, lat])
+
+  // En vue POV, le sol se précise quand les tuiles détaillées arrivent : recaler la caméra à la bonne hauteur
+  useEffect(() => {
+    const map = mapInstanceRef.current
+    if (viewMode !== 'pov' || !map) return
+    const onIdle = () => {
+      if (isDraggingRef.current) return
+      const before = getRefugeAltitude()
+      if (Math.abs(getRefugeAltitude(true) - before) < 1) return
+      applyPOVCamera(povBearingRef.current, povPitchRef.current, eyeHeightRef.current, true)
+    }
+    map.on('idle', onIdle)
+    return () => map.off('idle', onIdle)
+  }, [viewMode, getRefugeAltitude, applyPOVCamera])
 
   // Bascule Mode Orbite / Mode POV
   const handleSwitchMode = (mode) => {
@@ -339,15 +346,17 @@ export default function Terrain3DModal({ point, onClose }) {
 
     if (mode === 'pov') {
       setViewMode('pov')
+      // Laisser la caméra fixer l'altitude du point visé, au lieu de la recaler sur le sol
+      map.stop()
+      map.setCenterClampedToGround(false)
+      map.setSourceTileLodParams(...POV_DETAIL)
+      getRefugeAltitude(true)
       // Désactiver les contrôles par défaut pouvant interférer avec la rotation de tête
       map.dragPan.disable()
       map.dragRotate.disable()
       map.touchZoomRotate.disable()
       map.touchPitch.disable()
       map.doubleClickZoom.disable()
-
-      // Élargir le champ de vision (FOV) pour une vue panoramique immersive
-      applyFOV(povFovRef.current)
 
       // Masquer le marqueur à la position de la caméra pour ne pas obstruer la vue
       if (markerRef.current) {
@@ -359,16 +368,13 @@ export default function Terrain3DModal({ point, onClose }) {
       povBearingRef.current = currentBearing
       setPovBearing(currentBearing)
 
-      const camOpts = getCameraOptionsForPOV(currentBearing, povPitchRef.current)
-      if (camOpts) {
-        map.flyTo({
-          ...camOpts,
-          duration: 1800,
-          essential: true,
-        })
-      }
+      // Descente jusqu'au refuge, en élargissant le champ de vision pour une vue panoramique immersive
+      applyPOVCamera(currentBearing, povPitchRef.current, undefined, true, 1800)
     } else {
       setViewMode('orbit')
+      stopPOVAnimation()
+      map.setCenterClampedToGround(true)
+      map.setSourceTileLodParams(...AERIAL_DETAIL)
       // Réactiver les contrôles par défaut
       map.dragPan.enable()
       map.dragRotate.enable()
@@ -386,7 +392,7 @@ export default function Terrain3DModal({ point, onClose }) {
       }
 
       map.flyTo({
-        center: [point.lng, point.lat],
+        center: [lng, lat],
         zoom: 13.5,
         pitch: 72,
         bearing: povBearingRef.current || 45,
@@ -421,7 +427,7 @@ export default function Terrain3DModal({ point, onClose }) {
     const map = mapInstanceRef.current
     if (map) {
       try {
-        map.setTerrain({ source: 'mapterhorn-dem', exaggeration: val })
+        map.setTerrain({ source: DEM_SOURCE, exaggeration: val })
       } catch (err) {
         console.warn('setTerrain error:', err)
       }
@@ -597,7 +603,7 @@ export default function Terrain3DModal({ point, onClose }) {
       applyPOVCamera(45, 83, eyeHeightRef.current, true)
     } else {
       map.flyTo({
-        center: [point.lng, point.lat],
+        center: [lng, lat],
         zoom: 13.5,
         pitch: 72,
         bearing: 45,
@@ -625,7 +631,7 @@ export default function Terrain3DModal({ point, onClose }) {
   return (
     <div
       ref={modalRef}
-      className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/85 backdrop-blur-md p-2 sm:p-4 animate-in fade-in duration-200"
+      className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/90 p-2 sm:p-4 animate-in fade-in duration-200"
     >
       <div className="relative flex h-full w-full max-w-6xl flex-col overflow-hidden rounded-3xl border border-white/10 bg-neutral-950 shadow-2xl backdrop-blur-2xl">
         {/* ─── Header de la modale ─── */}
@@ -727,7 +733,8 @@ export default function Terrain3DModal({ point, onClose }) {
 
         {/* ─── Conteneur MapLibre WebGL avec support drag POV ─── */}
         <div
-          className={`relative h-full w-full bg-neutral-950 ${
+          style={{ background: SKY_BACKGROUND }}
+          className={`relative h-full w-full ${
             viewMode === 'pov' ? 'cursor-grab active:cursor-grabbing select-none' : ''
           }`}
           onPointerDown={handlePointerDown}
@@ -754,10 +761,25 @@ export default function Terrain3DModal({ point, onClose }) {
             </div>
           )}
 
-          {loading && (
-            <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 rounded-full bg-black/60 px-3.5 py-1.5 text-xs text-white/80 backdrop-blur-md border border-white/10">
-              <Loader2 size={13} className="animate-spin text-white/80" />
-              <span>Chargement du relief 3D…</span>
+          {loadPhase === 'vide' && (
+            <Terrain3DLoader
+              text={isSlow ? 'Connexion lente, le relief arrive…' : 'Chargement du relief 3D…'}
+            />
+          )}
+          {loadPhase === 'partiel' && (
+            <div
+              role="status"
+              className="pointer-events-none absolute bottom-28 left-1/2 z-10 -translate-x-1/2 animate-pulse whitespace-nowrap rounded-full border border-white/10 bg-black/70 px-3 py-1 text-[11px] text-white/85 sm:bottom-20"
+            >
+              {isSlow ? 'Connexion lente, la vue se précise…' : 'La vue se précise…'}
+            </div>
+          )}
+          {loadPhase === 'echec' && (
+            <div
+              role="alert"
+              className="pointer-events-none absolute left-1/2 top-1/2 z-10 w-64 -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-white/10 bg-black/80 px-4 py-3 text-center text-xs text-white/90"
+            >
+              Le relief n'a pas pu se charger. Vérifiez la connexion, puis rouvrez la vue 3D.
             </div>
           )}
         </div>
@@ -905,17 +927,19 @@ export default function Terrain3DModal({ point, onClose }) {
               <div className="flex items-center gap-1 text-[11px] text-white/70 px-1">
                 <Mountain size={12} className="text-white/50" />
                 <span className="hidden md:inline text-white/50">Relief :</span>
-                {[1.0, 1.5, 2.0, 2.5].map((val) => (
+                {EXAGGERATION_CHOICES.map(({ val, label: text, title }) => (
                   <button
                     key={val}
                     onClick={() => handleExaggerationChange(val)}
+                    title={title}
+                    aria-pressed={exaggeration === val}
                     className={`rounded-lg px-2 py-0.5 text-xs font-medium transition-colors ${
                       exaggeration === val
                         ? 'bg-white/20 text-white font-semibold'
                         : 'text-white/50 hover:text-white hover:bg-white/10'
                     }`}
                   >
-                    {val}x
+                    {text}
                   </button>
                 ))}
               </div>

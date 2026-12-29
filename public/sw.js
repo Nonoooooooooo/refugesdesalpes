@@ -1,7 +1,10 @@
 // Service Worker pour Refuges des Alpes (PWA + Cartes hors-ligne)
-const STATIC_CACHE = 'refuges-static-v5'
+const STATIC_CACHE = 'refuges-static-v6'
 const TILES_CACHE = 'refuges-map-tiles-v1'
 const DATA_CACHE = 'refuges-data-v1'
+// Tuiles de la vue 3D (altitude et fond topo) : cache à part et plafonné, ~5 refuges consultés, soit 20 à 30 Mo
+const TILES_3D_CACHE = 'refuges-3d-tiles-v1'
+const TILES_3D_MAX = 300
 
 const CORE_ASSETS = [
   '/',
@@ -75,7 +78,7 @@ self.addEventListener('activate', (event) => {
         return Promise.all(
           keys.map((key) => {
             // Ne JAMAIS supprimer le cache de tuiles de l'utilisateur lors d'une mise à jour de l'app !
-            if (key !== STATIC_CACHE && key !== TILES_CACHE && key !== DATA_CACHE) {
+            if (key !== STATIC_CACHE && key !== TILES_CACHE && key !== DATA_CACHE && key !== TILES_3D_CACHE) {
               console.log('[SW] Nettoyage ancien cache:', key)
               return caches.delete(key)
             }
@@ -96,6 +99,30 @@ function isTileUrl(url) {
     url.includes('tile.waymarkedtrails.org') ||
     url.includes('server.arcgisonline.com')
   )
+}
+
+function is3dTileUrl(url) {
+  return url.startsWith('https://tiles.mapterhorn.com/') || url.startsWith('https://tile.openstreetmap.org/')
+}
+
+let trim3dTimer = null
+
+// Retire les tuiles 3D les plus anciennes au-delà du plafond (les clés d'un cache sont dans l'ordre d'ajout)
+function scheduleTrim3dTiles() {
+  clearTimeout(trim3dTimer)
+  trim3dTimer = setTimeout(async () => {
+    const cache = await caches.open(TILES_3D_CACHE)
+    const keys = await cache.keys()
+    await Promise.all(keys.slice(0, Math.max(0, keys.length - TILES_3D_MAX)).map((key) => cache.delete(key)))
+  }, 3000)
+}
+
+// Recherche par URL exacte, immédiate. Avec `ignoreSearch`, le navigateur parcourt toutes les entrées de tous
+// les caches à chaque requête : plusieurs secondes d'attente dès que quelques milliers de tuiles sont stockées.
+async function matchStatic(req, hasSearch) {
+  const exact = await caches.match(req)
+  if (exact || !hasSearch) return exact
+  return (await caches.open(STATIC_CACHE)).match(req, { ignoreSearch: true })
 }
 
 self.addEventListener('fetch', (event) => {
@@ -131,6 +158,24 @@ self.addEventListener('fetch', (event) => {
           // Hors-ligne et tuile non téléchargée : renvoyer le pixel transparent pour ne pas casser la carte Leaflet
           return fetch(TRANSPARENT_TILE_BASE64)
         }
+      })(),
+    )
+    return
+  }
+
+  // 1 bis. TUILES DE LA VUE 3D : cache d'abord, sans revalidation (le relief ne change pas).
+  // Jamais de pixel de secours ici : lu comme une altitude, il creuserait un trou dans le relief.
+  if (is3dTileUrl(url)) {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(TILES_3D_CACHE)
+        const cached = await cache.match(url)
+        if (cached) return cached
+        const networkRes = await fetch(req)
+        if (networkRes && networkRes.ok) {
+          cache.put(url, networkRes.clone()).then(scheduleTrim3dTiles).catch(() => {})
+        }
+        return networkRes
       })(),
     )
     return
@@ -209,7 +254,7 @@ self.addEventListener('fetch', (event) => {
   // Stratégie : Cache First avec revalidation réseau en arrière-plan
   event.respondWith(
     (async () => {
-      const cached = await caches.match(req, { ignoreSearch: true })
+      const cached = await matchStatic(req, Boolean(parsed.search))
       if (cached) {
         // En arrière-plan, mise à jour discrète si le réseau est accessible
         fetch(req)
